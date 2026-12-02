@@ -3625,7 +3625,7 @@ function ioPage(type) {
     const n = I.lines.length; ui.io[key] = { lines: [], party: '', date: today(), note: '' }; commit(); toast('บันทึกแล้ว ' + n + ' รายการ');
   }
   page.append(h('div', { class: 'split' }, left, right));
-  const hist = store.moves.filter(m => m.loc === loc && m.type === type && (isIn ? ['receive', 'po', 'open'].includes(m.kind) : m.kind === 'issue')).sort((a, b) => b.ts - a.ts).slice(0, 25);
+  const hist = store.moves.filter(m => m.loc === loc && m.type === type && (isIn ? ['receive', 'po', 'open', 'loanin'].includes(m.kind) : m.kind === 'issue')).sort((a, b) => b.ts - a.ts).slice(0, 25);
   page.append(h('div', { class: 'card' }, h('h2', {}, 'รายการล่าสุด'), hist.length ? h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, ['วันที่', 'รายการ', 'จำนวน', isIn ? 'ผู้ขาย/เอกสาร' : 'เหตุผล/ผู้รับ', 'ผู้ทำรายการ'].map(x => h('th', {}, x)))),
     h('tbody', {}, hist.map(m => { const it = itemById(m.item); return h('tr', {}, h('td', {}, thDate(m.date)), h('td', {}, it ? it.name : '—'), h('td', { class: 'r' }, qf(m.qty)), h('td', {}, m.party || '—'), h('td', { class: 'mut' }, m.by || '—')); })))) : h('div', { class: 'empty' }, 'ยังไม่มีรายการ')));
   return page;
@@ -4657,9 +4657,49 @@ PAGES.litems = function () {
       h('td', {}, i.name, h('div', { class: 'mut', style: 'font-size:12px' }, [i.code, i.size && 'ไซส์ ' + i.size, i.category].filter(Boolean).join(' · '))),
       h('td', { class: 'r num' }, qf(i.total) + ' ' + i.unit), h('td', { class: 'r' }, qf(lout(i))), h('td', { class: 'r' }, lbad(i) ? h('span', { style: 'color:var(--warn)' }, qf(lbad(i))) : '0'),
       h('td', { class: 'r num' }, lavail(i) > 0 ? qf(lavail(i)) : h('span', { class: 'badge warn' }, 'หมด')),
-      h('td', { class: 'r' }, h('button', { class: 'btn sm sec', onclick: () => litemForm(i.id) }, 'แก้ไข'))); }))))));
+      h('td', { class: 'r' }, h('div', { class: 'bar', style: 'flex-wrap:nowrap;justify-content:flex-end' }, h('button', { class: 'btn sm sec', title: 'โอนของที่ว่างเข้า Stock PPE เพื่อให้เบิกได้', onclick: () => loanToStockDlg(i.id) }, '⇢ Stock PPE'), h('button', { class: 'btn sm sec', onclick: () => litemForm(i.id) }, 'แก้ไข')))); }))))));
   return page;
 };
+/* ---- โอนอุปกรณ์ให้ยืม (ที่ว่าง) เข้า Stock PPE เพื่อให้เบิกได้ พร้อมใส่ราคา ---- */
+function loanToStockDlg(id) {
+  const li = litemById(id); if (!li) return;
+  const av = lavail(li);
+  if (av <= 0) return toast('ไม่มีของว่าง — ของที่ถูกยืมอยู่ต้องรับคืนก่อนถึงจะโอนได้');
+  const here = itemsAt(li.loc), g = convPpeMatch(li), guess = g && g.loc === li.loc ? g : null;
+  const opts = [['__new', '+ สร้างรายการ PPE ใหม่ (ใช้ชื่อ ไซส์ รูป จากอุปกรณ์นี้)']].concat(here.slice().sort((a, b) => cmpTh(a.name, b.name) || cmpSize(a.size, b.size)).map(i => [i.id, (i.code ? i.code + ' · ' : '') + i.name + (i.size ? ' · ไซส์ ' + i.size : '') + ' · คงเหลือ ' + qf(bal(i)) + ' ' + i.unit]));
+  const qn = h('input', { type: 'number', min: '1', max: String(av), step: '1', value: av, style: 'width:100px' });
+  const cost = h('input', { type: 'number', min: '0', step: '0.01', value: guess ? guess.cost || 0 : '', placeholder: '0.00', style: 'width:140px' });
+  const dt = h('input', { type: 'date', value: today(), max: today() });
+  const nt = h('input', { type: 'text', placeholder: 'เช่น ยกเลิกให้ยืมรุ่นนี้ / ของเหลือจากการยืม' });
+  const mn = h('input', { type: 'number', min: '0', step: '1', value: '0', style: 'width:90px' }), mx = h('input', { type: 'number', min: '0', step: '1', value: '0', style: 'width:90px' });
+  const newBox = h('div', { class: 'row' }, field('Min (จุดเติมของ)', mn), field('Max', mx));
+  const sumBox = h('p', { style: 'text-align:right;margin:8px 0 0' });
+  const tgt = selectEl(opts, guess ? guess.id : '__new', v => { const it = itemById(v); if (it) cost.value = it.cost || 0; newBox.style.display = v === '__new' ? '' : 'none'; sum(); }, { style: 'width:100%' });
+  newBox.style.display = guess ? 'none' : '';
+  function sum() { const n = +qn.value || 0, c = +cost.value || 0; sumBox.textContent = 'มูลค่ารวม ' + money(n * c) + ' บาท'; }
+  qn.addEventListener('input', sum); cost.addEventListener('input', sum); sum();
+  openDlg('โอนอุปกรณ์ให้ยืมเข้า Stock PPE', h('div', {},
+    h('div', { class: 'note' }, h('b', {}, lname(li.id)), ' · ทั้งหมด ' + qf(li.total) + ' · ถูกยืมอยู่ ' + qf(lout(li)) + ' · ', h('b', {}, 'ว่าง ' + qf(av) + ' ' + li.unit)),
+    field('โอนเข้ารายการ PPE (คลัง ' + locName(li.loc) + ')', tgt), newBox,
+    h('div', { class: 'row', style: 'margin-top:10px' }, field('จำนวนที่โอน *', qn), field('ราคา/หน่วย (บาท) *', cost), field('วันที่', dt)), sumBox,
+    h('div', { style: 'height:6px' }), field('หมายเหตุ', nt),
+    h('p', { class: 'hint', style: 'margin:8px 0 0' }, 'ผลที่เกิดขึ้น: จำนวนอุปกรณ์ให้ยืมลดลง และ Stock PPE เพิ่มขึ้นเท่ากัน (บันทึกเป็นรับเข้า "โอนจากอุปกรณ์ให้ยืม") · ราคาที่ใส่จะใช้เป็นราคา/หน่วยของรายการ PPE นี้ และใช้คิดมูลค่าตอนเบิก')),
+    [h('button', { class: 'btn sec', onclick: closeDlg }, 'ยกเลิก'), h('button', { class: 'btn', onclick: () => {
+      const n = Math.floor(+qn.value || 0), c = parseFloat(cost.value), d = dt.value || today();
+      if (!(n > 0) || n > lavail(li)) return toast('จำนวนไม่ถูกต้อง (ว่าง ' + qf(lavail(li)) + ')');
+      if (cost.value === '' || !(c >= 0)) { cost.focus(); return toast('กรุณาใส่ราคา/หน่วย (ใส่ 0 ได้ถ้าไม่มีราคา)'); }
+      if (d > today()) return toast('วันที่ต้องไม่เกินวันนี้');
+      let it = tgt.value === '__new' ? null : itemById(tgt.value);
+      if (it && it.unit && li.unit && it.unit.toLowerCase() !== li.unit.toLowerCase() && !confirm('หน่วยไม่ตรงกัน (ยืม: ' + li.unit + ' / PPE: ' + it.unit + ') โอนต่อหรือไม่?')) return;
+      if (!it) {
+        it = { id: uid(), loc: li.loc, name: li.sizeGroup && li.size ? li.sizeGroup : li.name, code: li.code || '', category: li.category, unit: li.unit, cost: c, min: Math.max(0, +mn.value || 0), max: Math.max(0, +mx.value || 0), sizeGroup: li.size ? (li.sizeGroup || li.name) : '', size: li.size || '', image: limg(li), link: '' };
+        store.items.push(it);
+      } else it.cost = c;
+      addMove({ item: it.id, loc: li.loc, type: 'in', kind: 'loanin', qty: n, cost: c, date: d, party: 'โอนจากอุปกรณ์ให้ยืม', note: [lname(li.id), nt.value.trim()].filter(Boolean).join(' · ') });
+      li.total = Math.max(0, li.total - n); if (!li.pref) li.pref = it.id;
+      closeDlg(); commit(); lcommit(); toast('โอนเข้า Stock PPE แล้ว: ' + it.name + ' +' + qf(n) + ' ' + it.unit);
+    } }, 'ยืนยันโอนเข้า Stock')]);
+}
 function litemForm(id) {
   const ex = id ? litemById(id) : null, loc = ex ? ex.loc : cfg.loc;
   /* รวมทุกไซส์ของอุปกรณ์เดียวกัน (กลุ่มไซส์เดียวกัน หรือชื่อเดียวกันที่มีไซส์) มาแก้พร้อมกัน */
