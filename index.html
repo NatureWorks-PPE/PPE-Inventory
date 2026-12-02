@@ -4616,29 +4616,70 @@ PAGES.litems = function () {
   return page;
 };
 function litemForm(id) {
-  const ex = id ? litemById(id) : null, d = Object.assign({ name: '', code: '', category: 'ป้องกันเท้า', unit: 'คู่', size: '', sizeGroup: '', total: 0, image: '', pref: '' }, ex || {});
-  const inp = (k, type, ph) => { const e = h('input', { type: type || 'text', value: d[k], placeholder: ph || '' }); e.addEventListener('input', () => d[k] = e.value); return e; };
+  const ex = id ? litemById(id) : null, loc = ex ? ex.loc : cfg.loc;
+  /* รวมทุกไซส์ของอุปกรณ์เดียวกัน (กลุ่มไซส์เดียวกัน หรือชื่อเดียวกันที่มีไซส์) มาแก้พร้อมกัน */
+  let sibs = ex ? [ex] : [];
+  if (ex && (ex.sizeGroup || ex.size)) { const all = litemsAt(loc), SK = sizeKeys(all), k = SK[ex.id]; if (k) sibs = all.filter(i => SK[i.id] === k); }
+  sibs.sort((x, y) => cmpSize(x.size, y.size));
+  const d = Object.assign({ name: '', code: '', category: 'ป้องกันเท้า', unit: 'คู่', image: '', pref: '' }, ex ? { name: ex.sizeGroup || ex.name, code: ex.code, category: ex.category, unit: ex.unit, image: ex.image, pref: ex.pref } : {});
+  const rows = sibs.length ? sibs.map(i => ({ id: i.id, size: i.size, total: i.total })) : [{ id: '', size: '', total: '' }];
+  const inp = (k, type, ph) => { const e = h('input', { type: type || 'text', value: d[k] || '', placeholder: ph || '' }); e.addEventListener('input', () => d[k] = e.value); return e; };
   const imgBox = h('div', { class: 'bar' });
-  function drawImg() { imgBox.textContent = ''; const im = d.image || ((store.items.find(x => x.id === d.pref) || {}).image) || ''; imgBox.append(h('div', { class: 'thumb', style: 'width:72px;height:72px' }, im ? h('img', { src: im, alt: '' }) : '—'), h('button', { class: 'btn sm sec', onclick: () => pickImage(u => { d.image = u; drawImg(); }) }, 'เลือกรูป'), d.image ? h('button', { class: 'btn sm sec', onclick: () => { d.image = ''; drawImg(); } }, 'ลบรูป') : null); }
+  function drawImg() { imgBox.textContent = ''; const im = d.image || ((store.items.find(x => x.id === d.pref) || {}).image) || ''; imgBox.append(h('div', { class: 'thumb', style: 'width:72px;height:72px' }, im ? h('img', { src: im, alt: '' }) : '—'), h('button', { class: 'btn sm sec', onclick: () => pickImage(u => { d.image = u; drawImg(); }) }, 'เลือกรูป')); if (d.image) imgBox.append(h('button', { class: 'btn sm sec', onclick: () => { d.image = ''; drawImg(); } }, 'ลบรูป')); }
   drawImg();
-  const used = ex ? lout(ex) + lbad(ex) : 0;
+  const sizeBox = h('div');
+  const bulk = h('input', { type: 'text', placeholder: 'เช่น 38, 39, 40, 41, 42  หรือ  S M L XL' });
+  const bulkQty = h('input', { type: 'number', min: '0', step: '1', placeholder: 'จำนวน/ไซส์', style: 'width:110px' });
+  function addBulk() {
+    const list = bulk.value.split(/[,\s\/]+/).map(x => x.trim()).filter(Boolean); if (!list.length) return toast('พิมพ์ไซส์ก่อน เช่น 38, 39, 40');
+    const n = bulkQty.value === '' ? '' : Math.max(0, Math.floor(+bulkQty.value || 0)); let added = 0;
+    if (rows.length === 1 && !rows[0].id && !String(rows[0].size).trim() && rows[0].total === '') rows.length = 0;
+    list.forEach(z => { if (rows.some(r => String(r.size).trim().toLowerCase() === z.toLowerCase())) return; rows.push({ id: '', size: z, total: n }); added++; });
+    rows.sort((x, y) => cmpSize(x.size, y.size)); bulk.value = ''; drawSizes(); toast(added ? 'เพิ่ม ' + added + ' ไซส์' : 'มีไซส์เหล่านี้อยู่แล้ว');
+  }
+  function drawSizes() {
+    sizeBox.textContent = '';
+    const tb = h('tbody', {}, rows.map((r, k) => {
+      const it = r.id ? litemById(r.id) : null;
+      const sz = h('input', { type: 'text', value: r.size, placeholder: rows.length > 1 ? 'ไซส์ *' : 'ไม่มีไซส์ เว้นว่าง', style: 'width:120px', 'aria-label': 'ไซส์' }); sz.addEventListener('input', () => r.size = sz.value);
+      const tt = h('input', { type: 'number', min: '0', step: '1', value: r.total, style: 'width:90px', 'aria-label': 'จำนวนทั้งหมด' }); tt.addEventListener('input', () => r.total = tt.value);
+      return h('tr', {}, h('td', {}, sz), h('td', { class: 'r' }, tt),
+        h('td', { class: 'mut', style: 'font-size:12px' }, it ? 'ยืมอยู่ ' + qf(lout(it)) + (lbad(it) ? ' · ชำรุด/หาย ' + qf(lbad(it)) : '') + ' · ว่าง ' + qf(lavail(it)) : 'ใหม่'),
+        h('td', { class: 'r' }, rows.length > 1 ? h('button', { class: 'btn sm sec', 'aria-label': 'ลบไซส์นี้', onclick: () => {
+          if (it && LS.loans.some(m => m.item === it.id)) return toast('ไซส์ ' + it.size + ' มีประวัติยืม-คืนแล้ว ลบไม่ได้ — ตั้งจำนวนเป็น 0 แทน');
+          rows.splice(k, 1); drawSizes(); } }, '✕') : null));
+    }));
+    sizeBox.append(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'ไซส์'), h('th', { class: 'r' }, 'จำนวนทั้งหมด *'), h('th', {}, 'สถานะ'), h('th', {}, ''))), tb)),
+      h('div', { class: 'bar', style: 'margin-top:8px' }, h('button', { class: 'btn sm sec', onclick: () => { rows.push({ id: '', size: '', total: '' }); drawSizes(); } }, '+ เพิ่มไซส์ทีละแถว')));
+  }
+  drawSizes();
   const body = h('div', {}, h('div', { class: 'row c2' }, field('ชื่ออุปกรณ์ *', inp('name', 'text', 'เช่น รองเท้าเซฟตี้')), field('รหัส', inp('code'))),
     h('div', { class: 'row c2' }, field('หมวดหมู่', selectEl(CAT_NAMES.map(c => [c, c]), d.category, v => d.category = v)), field('หน่วย', inp('unit', 'text', 'คู่ / ชิ้น / ตัว'))),
-    h('div', { class: 'row c2' }, field('ไซส์', inp('size', 'text', 'เช่น 42')), field('กลุ่มไซส์ (ชื่อเดียวกันจะรวมเป็นตัวเลือกไซส์)', inp('sizeGroup', 'text', 'เช่น รองเท้าเซฟตี้'))),
-    h('div', { class: 'row c2' }, field('จำนวนทั้งหมดที่มีให้ยืม *', inp('total', 'number')), field('รูป', imgBox)),
-    ex ? h('p', { class: 'hint' }, 'ตอนนี้ถูกยืมอยู่ ' + qf(lout(ex)) + ' · ชำรุด/สูญหายสะสม ' + qf(lbad(ex)) + ' · ว่าง ' + qf(lavail(ex))) : null);
+    field('รูป', imgBox),
+    h('h3', { style: 'margin:14px 0 4px' }, 'ไซส์และจำนวน'),
+    h('p', { class: 'hint', style: 'margin:0 0 8px' }, 'ใส่ได้หลายไซส์ ตอนยืมจะเป็นตัวเลือกไซส์ (ดรอปดาวน์) ในรายการเดียว · ถ้าไม่มีไซส์ให้เว้นช่องไซส์ว่างไว้แถวเดียว'),
+    h('div', { class: 'bar', style: 'margin-bottom:8px' }, h('div', { style: 'flex:1;min-width:200px' }, bulk), bulkQty, h('button', { class: 'btn sm', onclick: addBulk }, 'เพิ่มหลายไซส์')),
+    sizeBox);
   const foot = [h('button', { class: 'btn sec', onclick: closeDlg }, 'ยกเลิก')];
   if (ex) foot.unshift(h('button', { class: 'btn danger', onclick: () => {
-    if (LS.loans.some(m => m.item === ex.id)) return toast('มีประวัติยืม-คืนแล้ว ลบไม่ได้ — ตั้งจำนวนทั้งหมดเป็น 0 แทน');
-    if (!confirm('ลบ ' + ex.name + '?')) return; LS.litems = LS.litems.filter(x => x.id !== ex.id); closeDlg(); lcommit();
-  } }, 'ลบ'));
+    if (sibs.some(i => LS.loans.some(m => m.item === i.id))) return toast('มีประวัติยืม-คืนแล้ว ลบไม่ได้ — ตั้งจำนวนทั้งหมดเป็น 0 แทน');
+    if (!confirm('ลบ ' + d.name + (sibs.length > 1 ? ' ทุกไซส์ (' + sibs.length + ' ไซส์)' : '') + '?')) return; const ids = new Set(sibs.map(i => i.id)); LS.litems = LS.litems.filter(x => !ids.has(x.id)); closeDlg(); lcommit();
+  } }, sibs.length > 1 ? 'ลบทุกไซส์' : 'ลบ'));
   foot.push(h('button', { class: 'btn', onclick: () => {
-    const name = String(d.name).trim(), total = Math.max(0, Math.floor(+d.total || 0));
-    if (!name) return toast('กรอกชื่ออุปกรณ์');
-    if (ex && total < lout(ex) + lbad(ex) && !confirm('จำนวนทั้งหมด (' + total + ') น้อยกว่าที่ถูกยืม + ชำรุด (' + used + ') — บันทึกต่อหรือไม่?')) return;
-    const o = { name, code: String(d.code).trim(), category: d.category, unit: String(d.unit).trim() || 'ชิ้น', size: String(d.size).trim(), sizeGroup: String(d.sizeGroup).trim(), total, image: d.image, pref: d.pref };
-    if (ex) Object.assign(ex, o); else LS.litems.push(Object.assign({ id: uid(), loc: cfg.loc }, o));
-    closeDlg(); lcommit(); toast('บันทึกแล้ว');
+    const name = String(d.name).trim(); if (!name) return toast('กรอกชื่ออุปกรณ์');
+    const rs = rows.map(r => ({ id: r.id, size: String(r.size).trim(), total: Math.max(0, Math.floor(+r.total || 0)), blank: r.total === '' }));
+    const multi = rs.length > 1;
+    if (multi && rs.some(r => !r.size)) return toast('มีหลายไซส์ — กรอกไซส์ให้ครบทุกแถว');
+    const seen = new Set(); for (const r of rs) { const k = r.size.toLowerCase(); if (seen.has(k)) return toast('ไซส์ซ้ำ: ' + r.size); seen.add(k); }
+    if (rs.some(r => r.blank) && !confirm('บางไซส์ยังไม่ได้ใส่จำนวน จะบันทึกเป็น 0 หรือไม่?')) return;
+    const low = rs.filter(r => { const it = r.id && litemById(r.id); return it && r.total < lout(it) + lbad(it); });
+    if (low.length && !confirm('ไซส์ ' + low.map(r => r.size || '-').join(', ') + ' จำนวนทั้งหมดน้อยกว่าที่ถูกยืม + ชำรุด — บันทึกต่อหรือไม่?')) return;
+    const base = { name, code: String(d.code || '').trim(), category: d.category, unit: String(d.unit || '').trim() || 'ชิ้น', image: d.image || '', pref: d.pref || '' };
+    const grp = multi || rs[0].size ? name : '';
+    const keep = new Set(rs.map(r => r.id).filter(Boolean));
+    sibs.forEach(i => { if (!keep.has(i.id)) LS.litems = LS.litems.filter(x => x.id !== i.id); });
+    rs.forEach(r => { const o = Object.assign({}, base, { size: r.size, sizeGroup: grp, total: r.total }); const it = r.id && litemById(r.id); if (it) Object.assign(it, o); else LS.litems.push(Object.assign({ id: uid(), loc }, o)); });
+    closeDlg(); lcommit(); toast('บันทึกแล้ว' + (multi ? ' ' + rs.length + ' ไซส์' : ''));
   } }, 'บันทึก'));
   openDlg(ex ? 'แก้ไขอุปกรณ์ให้ยืม' : 'เพิ่มอุปกรณ์ให้ยืม', body, foot);
 }
