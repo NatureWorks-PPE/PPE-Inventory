@@ -2779,7 +2779,7 @@ const deptNames = () => store.departments.map(d => d.name).sort(cmpDept);
 
 function balMap() {
   if (balCache) return balCache;
-  const b = {}; for (const m of store.moves) b[m.item] = (b[m.item] || 0) + (m.type === 'in' ? m.qty : -m.qty);
+  const b = {}; for (const m of store.moves) { if (m.ns) continue; b[m.item] = (b[m.item] || 0) + (m.type === 'in' ? m.qty : -m.qty); }
   return balCache = b;
 }
 const bal = it => balMap()[it.id || it] || 0;
@@ -4340,7 +4340,8 @@ const slipNo = (pre, d, ref) => pre + '-' + String(d || today()).replace(/-/g, '
 const LKEY = 'ppe_v2_loans';
 let LS = null, lbalCache = null;
 const addDays = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.getFullYear() + '-' + pad(x.getMonth() + 1) + '-' + pad(x.getDate()); };
-const COND = { ok: 'สภาพดี', bad: 'ชำรุด', lost: 'สูญหาย' };
+const COND = { ok: 'สภาพดี', bad: 'ชำรุด', lost: 'สูญหาย', issued: 'เปลี่ยนเป็นเบิก' };
+const RET_COND = ['ok', 'bad', 'lost'];
 function normLoan(s) {
   s = s && typeof s === 'object' ? s : {};
   s.litems = Array.isArray(s.litems) ? s.litems : []; s.loans = Array.isArray(s.loans) ? s.loans : []; s.del = Array.isArray(s.del) ? s.del : [];
@@ -4361,16 +4362,17 @@ const limg = i => i.image || ((store.items.find(x => x.id === i.pref) || {}).ima
 const lname = id => { const i = litemById(id); return i ? i.name + (i.size ? ' (ไซส์ ' + i.size + ')' : '') : '—'; };
 function lstat() {
   if (lbalCache) return lbalCache;
-  const it = {}, ln = {}, g = id => it[id] = it[id] || { out: 0, ret: 0, bad: 0 };
+  const it = {}, ln = {}, g = id => it[id] = it[id] || { out: 0, ret: 0, bad: 0, iss: 0 };
   LS.loans.forEach(m => {
     if (m.type === 'out') g(m.item).out += m.qty;
-    else if (m.type === 'ret') { const x = g(m.item); x.ret += m.qty; if (m.cond !== 'ok') x.bad += m.qty; ln[m.loan] = (ln[m.loan] || 0) + m.qty; }
+    else if (m.type === 'ret') { const x = g(m.item); x.ret += m.qty; if (m.cond === 'issued') x.iss += m.qty; else if (m.cond !== 'ok') x.bad += m.qty; ln[m.loan] = (ln[m.loan] || 0) + m.qty; }
   });
   return lbalCache = { it, ln };
 }
 const lout = i => { const x = lstat().it[i.id]; return x ? x.out - x.ret : 0; };
 const lbad = i => (lstat().it[i.id] || {}).bad || 0;
-const lavail = i => Math.max(0, i.total - lout(i) - lbad(i));
+const liss = i => (lstat().it[i.id] || {}).iss || 0;
+const lavail = i => Math.max(0, i.total - lout(i) - lbad(i) - liss(i));
 const lleft = m => m.qty - (lstat().ln[m.id] || 0);
 const openLoans = loc => LS.loans.filter(m => m.type === 'out' && (!loc || m.loc === loc) && lleft(m) > 0);
 const isOverdue = m => !!m.due && m.due < today();
@@ -4522,7 +4524,7 @@ PAGES.lret = function () {
     h('tbody', {}, rows.map(m => {
       const it = litemById(m.item) || { unit: '' }, left = lleft(m);
       const qn = h('input', { type: 'number', min: '1', max: String(left), step: '1', value: left, style: 'width:70px', 'aria-label': 'จำนวนที่รับคืน' });
-      const cd = selectEl(Object.keys(COND).map(k => [k, COND[k]]), 'ok', null, { style: 'width:auto', 'aria-label': 'สภาพ' });
+      const cd = selectEl(RET_COND.map(k => [k, COND[k]]), 'ok', null, { style: 'width:auto', 'aria-label': 'สภาพ' });
       const rdt = h('input', { type: 'date', value: today(), max: today(), min: m.date || '', style: 'width:auto', 'aria-label': 'วันที่คืน', title: 'วันที่คืน' });
       const btn = h('button', { class: 'btn sm', onclick: () => {
         const n = parseFloat(qn.value); if (!(n > 0) || n > left) return toast('จำนวนไม่ถูกต้อง (ค้างคืน ' + qf(left) + ')');
@@ -4535,7 +4537,7 @@ PAGES.lret = function () {
         h('td', {}, lname(m.item), m.note ? h('div', { class: 'mut', style: 'font-size:12px' }, m.note) : null),
         h('td', { class: 'r num' }, qf(left) + ' ' + it.unit, left < m.qty ? h('div', { class: 'mut', style: 'font-size:12px' }, 'จาก ' + qf(m.qty)) : null),
         h('td', {}, thDate(m.date), h('div', {}, m.due ? (isOverdue(m) ? h('span', { class: 'badge warn' }, 'เกิน ' + lateDays(m) + ' วัน (' + thDate(m.due) + ')') : h('span', { class: 'badge' }, 'คืน ' + thDate(m.due))) : h('span', { class: 'badge' }, 'ไม่กำหนด')),
-          extInfo(m), h('button', { class: 'linkbtn', onclick: () => extendDlg(m) }, '📅 เลื่อนกำหนดคืน')),
+          extInfo(m), h('div', { class: 'bar', style: 'gap:12px' }, h('button', { class: 'linkbtn', onclick: () => extendDlg(m) }, '📅 เลื่อนกำหนดคืน'), h('button', { class: 'linkbtn', onclick: () => convertDlg(m) }, '🔁 เปลี่ยนเป็นเบิก'))),
         h('td', {}, h('div', { class: 'bar', style: 'flex-wrap:nowrap' }, qn, cd, btn), h('div', { class: 'bar', style: 'flex-wrap:nowrap;margin-top:4px;font-size:12px' }, h('span', { class: 'mut' }, 'วันที่คืน'), rdt)));
     })))));
   page.append(card);
@@ -4569,6 +4571,48 @@ function extendDlg(m) {
       closeDlg(); lcommit(); toast('เลื่อนกำหนดคืนเป็น ' + thDate(to) + ' แล้ว');
     } }, 'บันทึกการเลื่อน')]);
 }
+/* ---- เปลี่ยนการยืมเป็นการเบิก (ผู้ยืมไม่ต้องคืน) ---- */
+function convPpeMatch(li) {
+  if (!li) return null;
+  if (li.pref && itemById(li.pref)) return itemById(li.pref);
+  const n = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(), nm = n(li.sizeGroup || li.name), sz = n(li.size);
+  const pool = store.items.filter(i => n(i.size) === sz && (n(i.name) === nm || n(i.sizeGroup) === nm || n(i.name) === n(li.name)));
+  return pool.find(i => i.loc === li.loc) || pool[0] || null;
+}
+function convertDlg(m) {
+  const li = litemById(m.item) || { unit: '', name: '' }, left = lleft(m), guess = convPpeMatch(li);
+  const qn = h('input', { type: 'number', min: '1', max: String(left), step: '1', value: left, style: 'width:90px' });
+  const dt = h('input', { type: 'date', value: today(), max: today(), min: m.date || '' });
+  const why = h('input', { type: 'text', placeholder: 'เช่น ใช้งานประจำ / ไซส์พอดีขอเก็บไว้ใช้ / ของใช้แล้วคืนไม่ได้' });
+  const opts = [['', '— ไม่บันทึกในรายงานเบิก PPE (ปิดการยืมอย่างเดียว) —']].concat(store.items.slice().sort((a, b) => cmpTh(a.name, b.name) || cmpSize(a.size, b.size)).map(i => [i.id, (i.code ? i.code + ' · ' : '') + i.name + (i.size ? ' · ไซส์ ' + i.size : '') + ' · ' + locName(i.loc)]));
+  const ppe = selectEl(opts, guess ? guess.id : '', null, { style: 'width:100%' });
+  const body = h('div', {},
+    h('div', { class: 'note' }, h('b', {}, m.name || '—'), ' · ' + (m.dept || '') + ' · ' + (m.no || ''), h('br'), lname(m.item) + ' · ค้างคืน ' + qf(left) + ' ' + li.unit + ' · ยืม ' + thDate(m.date)),
+    h('div', { class: 'row' }, field('จำนวนที่เปลี่ยนเป็นเบิก *', qn), field('วันที่เบิก', dt)),
+    h('div', { style: 'height:10px' }), field('เหตุผล *', why),
+    h('div', { style: 'height:10px' }), field('บันทึกเป็นการเบิกของรายการ PPE', ppe),
+    h('p', { class: 'hint', style: 'margin:8px 0 0' }, 'ผลที่เกิดขึ้น: ปิดรายการค้างคืนจำนวนนี้ และหักออกจากจำนวนอุปกรณ์ให้ยืม (เพราะของไม่กลับมา) · ถ้าเลือกรายการ PPE จะขึ้นในรายงานการเบิกของแผนก ' + (m.dept || '') + ' พร้อมมูลค่า โดย "ไม่ตัด Stock PPE ซ้ำ" เพราะของออกไปจากคลังยืมแล้ว'));
+  openDlg('เปลี่ยนการยืมเป็นการเบิก', body, [h('button', { class: 'btn sec', onclick: closeDlg }, 'ยกเลิก'), h('button', { class: 'btn', onclick: () => {
+    const n = parseFloat(qn.value), d = dt.value || today(), w = why.value.trim();
+    if (!(n > 0) || n > left) return toast('จำนวนไม่ถูกต้อง (ค้างคืน ' + qf(left) + ')');
+    if (d > today() || (m.date && d < m.date)) return toast('วันที่ต้องอยู่ระหว่างวันที่ยืมถึงวันนี้');
+    if (!w) { why.focus(); return toast('กรุณาใส่เหตุผล'); }
+    const pi = ppe.value ? itemById(ppe.value) : null;
+    if (!confirm('เปลี่ยน ' + lname(m.item) + ' × ' + qf(n) + ' ของ ' + (m.name || '') + ' เป็นการเบิก?' + (pi ? '\nบันทึกเบิก: ' + pi.name + (pi.size ? ' ไซส์ ' + pi.size : '') : ''))) return;
+    const rid = uid();
+    LS.loans.push({ id: rid, date: d, ts: Date.now(), type: 'ret', loan: m.id, item: m.item, loc: m.loc, qty: n, cond: 'issued', name: m.name, dept: m.dept, no: m.no || '', note: w, by: cfg.user || '' });
+    let receipt = null;
+    if (pi) {
+      const ref = uid();
+      addMove({ item: pi.id, loc: pi.loc, type: 'out', kind: 'req', ns: 1, lconv: rid, qty: n, cost: pi.cost, date: d, party: m.dept, note: 'เปลี่ยนจากการยืม ' + (m.no || '') + ' · ' + w, by: m.name, ref });
+      receipt = { kind: 'req', no: slipNo('REQ', d, ref), name: m.name, dept: m.dept, date: d, note: 'เปลี่ยนจากการยืม ' + (m.no || '') + ' · ' + w, loc: locName(pi.loc), lines: [{ name: pi.name + (pi.size ? ' (ไซส์ ' + pi.size + ')' : ''), qty: n, unit: pi.unit }] };
+      commit();
+    }
+    closeDlg(); lcommit(); toast('เปลี่ยนเป็นการเบิกแล้ว');
+    if (receipt) openDlg('เปลี่ยนเป็นการเบิกแล้ว', h('div', {}, h('p', { style: 'margin:0 0 8px' }, receipt.no + ' · ' + receipt.name + ' · แผนก ' + receipt.dept + ' · ' + thDate(receipt.date)), h('ul', { style: 'margin:0;padding-left:20px' }, receipt.lines.map(l => h('li', {}, l.name + ' × ' + qf(l.qty) + ' ' + l.unit))), h('p', { class: 'hint' }, 'ดูได้ที่ ประวัติเบิก-จ่าย และรายงานการเบิกของแผนก')),
+      [slipBtn(receipt), h('button', { class: 'btn sec', onclick: closeDlg }, 'ปิด')]);
+  } }, 'ยืนยันเปลี่ยนเป็นเบิก')]);
+}
 /* ---- หน้า: ประวัติยืม-คืน ---- */
 PAGES.llog = function () {
   const loc = cfg.loc, G = ui.llog = ui.llog || { month: thisMonth(), type: '', q: '' }, page = h('div');
@@ -4587,13 +4631,14 @@ PAGES.llog = function () {
         const it = litemById(m.item) || { unit: '' }, isOut = m.type === 'out';
         const rets = isOut ? LS.loans.filter(x => x.type === 'ret' && x.loan === m.id).map(x => x.date).sort() : [];
         const st = isOut ? (lleft(m) <= 0 ? h('span', { class: 'badge ok' }, 'คืนครบแล้ว ' + (rets.length ? thDate(rets[rets.length - 1]) : '')) : isOverdue(m) ? h('span', { class: 'badge warn' }, 'ค้างคืน ' + qf(lleft(m)) + ' · เกินกำหนด') : h('span', { class: 'badge act' }, 'ค้างคืน ' + qf(lleft(m))))
-          : h('span', { class: 'badge' + (m.cond === 'ok' ? ' ok' : ' warn') }, COND[m.cond] || '—');
+          : h('span', { class: 'badge' + (m.cond === 'ok' ? ' ok' : m.cond === 'issued' ? ' act' : ' warn') }, COND[m.cond] || '—');
         return h('tr', {}, h('td', {}, thDate(m.date)), h('td', {}, h('span', { class: 'badge' + (isOut ? ' act' : ' ok') }, isOut ? 'ยืม' : 'คืน')),
           h('td', {}, lname(m.item), h('div', { class: 'mut', style: 'font-size:12px' }, [m.no, m.note].filter(Boolean).join(' · '))), h('td', { class: 'r' }, qf(m.qty) + ' ' + it.unit),
           h('td', {}, m.name || '—', h('div', { class: 'mut', style: 'font-size:12px' }, m.dept || '')), h('td', {}, st, isOut && m.due ? h('div', { class: 'mut', style: 'font-size:12px' }, 'กำหนดคืน ' + thDate(m.due)) : null, isOut ? extInfo(m) : null, m.by && m.by !== m.name ? h('div', { class: 'mut', style: 'font-size:12px' }, 'บันทึกโดย ' + m.by) : null),
           h('td', { class: 'r' }, h('button', { class: 'btn sm danger', onclick: () => {
             const ids = isOut ? [m.id].concat(LS.loans.filter(x => x.type === 'ret' && x.loan === m.id).map(x => x.id)) : [m.id];
-            if (confirm(isOut ? 'ลบรายการยืมนี้' + (ids.length > 1 ? ' และการคืนที่เกี่ยวข้อง (' + (ids.length - 1) + ' รายการ)' : '') + '?' : 'ลบรายการคืนนี้? (อุปกรณ์จะกลับเป็นค้างคืน)')) { purgeLoan(ids); toast('ลบแล้ว'); }
+            const conv = store.moves.filter(x => x.lconv && ids.includes(x.lconv)).map(x => x.id);
+            if (confirm((isOut ? 'ลบรายการยืมนี้' + (ids.length > 1 ? ' และการคืนที่เกี่ยวข้อง (' + (ids.length - 1) + ' รายการ)' : '') + '?' : 'ลบรายการคืนนี้? (อุปกรณ์จะกลับเป็นค้างคืน)') + (conv.length ? '\nรายการเบิก PPE ที่เปลี่ยนจากการยืมนี้จะถูกลบด้วย' : ''))) { if (conv.length) purge(conv); purgeLoan(ids); toast('ลบแล้ว'); }
           } }, 'ลบ')));
       })))) : h('div', { class: 'empty' }, 'ไม่มีรายการ')));
   return page;
